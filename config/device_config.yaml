@@ -1,0 +1,44 @@
+# =============================================================================
+# SenseAir — Device / Zone Configuration
+# Owned by: Olo (embedded/integration), reviewed by Nadine for household layout
+# =============================================================================
+
+device:
+  device_id: "senseair_001"
+  reading_interval_seconds: 60   # expected cadence of sensor readings
+
+zones:
+  zone_1:
+    label: "Kitchen / Garage (source zone)"
+    csv_column: "zone_1_co_ppm"
+    required: true
+  zone_2:
+    label: "Living Room (occupied zone)"
+    csv_column: "zone_2_co_ppm"
+    required: true
+  zone_3:
+    label: "Bedroom (secondary zone)"
+    csv_column: "zone_3_co_ppm"
+    required: false   # may be blank/absent if only 2 sensors installed
+
+environment_sensors:
+  temperature_c:
+    csv_column: "temperature_c"
+  humidity_percent:
+    csv_column: "humidity_percent"
+
+fan:
+  csv_column: "fan_state"
+  states: ["ON", "OFF"]
+  # Hardware notes (for later ESP32 integration):
+  # - Fan must be driven via MOSFET/transistor, NOT directly from ESP32 GPIO.
+  # - Use external 5V supply for the fan with common ground to the ESP32.
+
+api:
+  # Placeholder for later ESP32 <-> backend integration
+  sensor_reading_endpoint: "/sensor-reading"
+  fan_command_endpoint: "/fan-command"
+
+storage:
+  live_readings_csv: "data/readings.csv"
+  sample_readings_csv: "data/sample_readings.csv"

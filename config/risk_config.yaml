@@ -1,0 +1,131 @@
+# =============================================================================
+# SenseAir — Risk Methodology Configuration
+# Owned by: Nadine (data / risk methodology lead)
+#
+# Edit thresholds and weights here. Do NOT hard-code these values in
+# backend/risk_engine.py — the engine reads this file.
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Component 1: Current CO level (ppm) -> score 1-5
+# ---------------------------------------------------------------------------
+current_co_component:
+  - {max_lt: 10,  score: 1}
+  - {max_lt: 30,  score: 2}
+  - {max_lt: 50,  score: 3}
+  - {max_lt: 100, score: 4}
+  - {max_lt: null, score: 5}   # null = "no upper bound" (>= 100)
+
+# ---------------------------------------------------------------------------
+# Component 2: Forecasted 30-minute CO level (ppm) -> score 1-5
+# ---------------------------------------------------------------------------
+forecast_component:
+  - {max_lt: 10,  score: 1}
+  - {max_lt: 30,  score: 2}
+  - {max_lt: 50,  score: 3}
+  - {max_lt: 100, score: 4}
+  - {max_lt: null, score: 5}
+
+# ---------------------------------------------------------------------------
+# Component 3: Smoothed CO slope (ppm/min) -> score 1-5
+# ---------------------------------------------------------------------------
+trend_component:
+  - {max_lt: 0,   score: 1}
+  - {max_lt: 0.5, score: 2}
+  - {max_lt: 1.5, score: 3}
+  - {max_lt: 3,   score: 4}
+  - {max_lt: null, score: 5}
+
+# ---------------------------------------------------------------------------
+# Component 4: Duration (minutes) CO has stayed above "elevated" threshold
+# ---------------------------------------------------------------------------
+exposure_component:
+  elevated_threshold_ppm: 10   # ppm above which we start counting "elevated" time
+  thresholds:
+    - {max_lt: 5,   score: 1}
+    - {max_lt: 15,  score: 2}
+    - {max_lt: 30,  score: 3}
+    - {max_lt: 60,  score: 4}
+    - {max_lt: null, score: 5}
+
+# ---------------------------------------------------------------------------
+# Component 5: Ventilation status
+# Evaluated in code as a small decision tree (fan state x CO trend), not a
+# simple numeric threshold table. Values below configure that logic.
+# ---------------------------------------------------------------------------
+ventilation_component:
+  fan_off_stable_score: 1        # fan OFF, CO stable/low
+  fan_off_slow_rise_score: 3     # fan OFF, CO slowly rising
+  fan_off_fast_rise_score: 4     # fan OFF, CO rising fast
+  fan_on_decreasing_score: 1     # fan ON, CO decreasing
+  fan_on_still_rising_score: 5   # fan ON, CO still rising
+  slow_rise_slope_ppm_per_min: 0.5   # below this = "slow rise"
+  # at/above slow_rise_slope_ppm_per_min = "fast rise"
+
+# ---------------------------------------------------------------------------
+# Weighted combination of the 5 components into a single continuous score,
+# then risk_level = clamp(ceil(risk_continuous), 1, 5)
+# Weights must sum to 1.0
+# ---------------------------------------------------------------------------
+component_weights:
+  current_co: 0.35
+  forecast: 0.30
+  trend: 0.20
+  exposure: 0.10
+  ventilation: 0.05
+
+# ---------------------------------------------------------------------------
+# Risk level labels (1-5)
+# ---------------------------------------------------------------------------
+risk_labels:
+  1: "Safe"
+  2: "Watch"
+  3: "Warning"
+  4: "High Risk"
+  5: "Critical"
+
+# ---------------------------------------------------------------------------
+# Human-readable recommendations per risk level.
+# Wording kept as safety guidance, not medical diagnosis.
+# ---------------------------------------------------------------------------
+recommendations:
+  1: "Conditions are currently safe. Continue monitoring."
+  2: "CO is slightly elevated or beginning to change. Keep monitoring and ensure the area has airflow."
+  3: "CO is rising or elevated. Improve ventilation, check potential sources, and avoid staying in the area unnecessarily."
+  4: "CO may become dangerous soon. Ventilate immediately, move away from the source, and do not stay in the enclosed area."
+  5: "Leave the area immediately, get fresh air, and contact emergency services if anyone feels symptoms such as headache, dizziness, nausea, weakness, or confusion."
+
+# ---------------------------------------------------------------------------
+# Forecasting parameters
+# ---------------------------------------------------------------------------
+forecast:
+  horizons_minutes: [15, 30, 60]
+  default_fan_effectiveness_ppm_per_min: 1.5   # used if not enough historical ON-fan data
+  min_readings_for_fan_effectiveness_estimate: 5
+  max_display_ppm: 500   # cap on predicted value, for visualization/sanity only
+  rolling_slope_window_readings: 5
+  rolling_avg_short_window_readings: 5    # ~5 min if 1 reading/min
+  rolling_avg_long_window_readings: 15    # ~15 min if 1 reading/min
+
+# ---------------------------------------------------------------------------
+# Fan command logic (hysteresis to avoid flicker)
+# ---------------------------------------------------------------------------
+fan_control:
+  turn_on:
+    risk_level_gte: 4
+    predicted_co_30min_gte: 50
+    slope_gte_ppm_per_min: 1.5
+    slope_and_co_gte_ppm: 20
+    keep_on_if_still_rising_and_co_gte_ppm: 20
+  turn_off:
+    max_co_lt_ppm: 15
+    slope_lte_ppm_per_min: 0
+    risk_level_lte: 2
+    stable_readings_required: 5   # readings, not minutes -- matches ~5 min at 1 reading/min
+
+# ---------------------------------------------------------------------------
+# Weekly recap parameters
+# ---------------------------------------------------------------------------
+weekly_recap:
+  lookback_days: 7
+  elevated_threshold_ppm: 10   # same definition as exposure_component above
