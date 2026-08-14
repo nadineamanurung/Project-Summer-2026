@@ -6,6 +6,15 @@ Handles reading and writing SenseAir sensor CSV data.
 This module is intentionally simple: CSV is the storage layer for the MVP.
 Swap this out for a database later without touching the rest of the pipeline,
 as long as the returned DataFrame keeps the same columns.
+
+ROBUSTNESS NOTE:
+Real-world CSVs -- especially ones exported from Excel with a non-US locale,
+or hand-edited by different teammates -- often deviate slightly from the
+canonical schema: semicolon delimiters instead of commas, inconsistent
+column-name casing, or a separate `date` column instead of one combined
+`timestamp`. load_readings() normalizes all of that automatically so every
+teammate's CSV exports work without manual reformatting first. See
+_normalize_columns() below for exactly what's handled.
 """
 
 from __future__ import annotations
@@ -31,13 +40,50 @@ REQUIRED_COLUMNS = [
 ZONE_COLUMNS = ["zone_1_co_ppm", "zone_2_co_ppm", "zone_3_co_ppm"]
 
 
+def _read_csv_flexible(path: Path) -> pd.DataFrame:
+    """
+    Read a CSV trying to auto-sniff the delimiter (comma vs semicolon),
+    since Excel exports on some locales default to semicolon-delimited
+    "CSV" files.
+    """
+    df = pd.read_csv(path, sep=None, engine="python")
+    # If sniffing still produced a single squashed column (can happen on a
+    # very small file), retry explicitly with semicolon.
+    if df.shape[1] == 1 and ";" in df.columns[0]:
+        df = pd.read_csv(path, sep=";")
+    return df
+
+
+def _normalize_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Lowercase column names, and combine a separate `date` + time-only
+    `timestamp` column into one full datetime `timestamp` column if needed.
+    """
+    df = df.copy()
+    df.columns = [c.strip().lower() for c in df.columns]
+
+    if "date" in df.columns and "timestamp" in df.columns:
+        # If `timestamp` looks like it's missing a date part (e.g. "18:00:00"),
+        # combine it with `date`. If timestamp already has a date, leave it.
+        sample = str(df["timestamp"].dropna().iloc[0]) if df["timestamp"].notna().any() else ""
+        looks_time_only = len(sample) <= 8 and sample.count(":") == 2
+        if looks_time_only:
+            df["timestamp"] = df["date"].astype(str).str.strip() + " " + df["timestamp"].astype(str).str.strip()
+        df = df.drop(columns=["date"])
+
+    return df
+
+
 def load_readings(csv_path: str) -> pd.DataFrame:
     """
     Load sensor readings from a CSV file into a DataFrame.
 
-    - Parses `timestamp` as datetime.
-    - Ensures all REQUIRED_COLUMNS exist (missing ones are added as NaN),
-      so the rest of the pipeline never has to guess.
+    - Auto-detects comma vs semicolon delimiters.
+    - Normalizes column name casing and a split date/timestamp into the
+      canonical schema (see _normalize_columns).
+    - Ensures all REQUIRED_COLUMNS exist (missing ones, e.g. an absent
+      zone_3, are added as NaN), so the rest of the pipeline never has to
+      guess.
     - Sorts by timestamp ascending.
 
     Returns an empty (but correctly-columned) DataFrame if the file has
@@ -47,17 +93,17 @@ def load_readings(csv_path: str) -> pd.DataFrame:
     if not path.exists():
         raise FileNotFoundError(f"Readings file not found: {csv_path}")
 
-    df = pd.read_csv(path)
+    df = _read_csv_flexible(path)
+    df = _normalize_columns(df)
 
     for col in REQUIRED_COLUMNS:
         if col not in df.columns:
             df[col] = pd.NA
 
     if not df.empty:
-        df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce")
+        df["timestamp"] = pd.to_datetime(df["timestamp"], errors="coerce", format="mixed")
         df = df.sort_values("timestamp").reset_index(drop=True)
 
-    # Coerce CO / environment columns to numeric (blanks -> NaN, not string).
     numeric_cols = ZONE_COLUMNS + ["temperature_c", "humidity_percent"]
     for col in numeric_cols:
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -90,9 +136,7 @@ def append_reading(csv_path: str, reading_dict: dict) -> None:
     if missing:
         raise ValueError(f"Missing required fields for sensor reading: {missing}")
 
-    # Normalize row to the full column set, filling optional fields with blank.
     row = {col: reading_dict.get(col, "") for col in REQUIRED_COLUMNS}
-
     row_df = pd.DataFrame([row])
 
     write_header = not path.exists() or os.path.getsize(path) == 0
